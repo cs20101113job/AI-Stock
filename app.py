@@ -444,6 +444,50 @@ def load_fx_data(refresh_rates=False):
     return data
 
 
+# * 12041120 新增近半年匯率趨勢圖
+@st.cache_data(ttl=3600, show_spinner=False)
+def load_fx_history(currency_code):
+    ticker = f"{currency_code}TWD=X"
+    response = requests.get(
+        f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker}",
+        params={"range": "6mo", "interval": "1d"},
+        headers={"User-Agent": "Mozilla/5.0"},
+        timeout=15,
+    )
+    response.raise_for_status()
+    data = response.json()
+    chart = data.get("chart", {})
+    chart_error = chart.get("error")
+    if chart_error:
+        description = (
+            chart_error.get("description")
+            if isinstance(chart_error, dict)
+            else str(chart_error)
+        )
+        raise ValueError(
+            description or "Yahoo Finance 無法提供此幣別的歷史匯率。"
+        )
+
+    results = chart.get("result")
+    if not isinstance(results, list) or not results or not isinstance(results[0], dict):
+        raise ValueError("Yahoo Finance 沒有回傳此幣別的歷史匯率。")
+
+    result = results[0]
+    timestamps = result.get("timestamp", [])
+    quotes = result.get("indicators", {}).get("quote", [])
+    closes = quotes[0].get("close", []) if quotes else []
+    if not timestamps or len(timestamps) != len(closes):
+        raise ValueError("Yahoo Finance 回傳的歷史匯率資料格式錯誤。")
+
+    history = pd.DataFrame({
+        "日期": pd.to_datetime(timestamps, unit="s", utc=True).tz_localize(None),
+        "匯率": pd.to_numeric(closes, errors="coerce"),
+    }).dropna(subset=["匯率"])
+    if history.empty:
+        raise ValueError("Yahoo Finance 沒有回傳有效的歷史匯率。")
+    return history.sort_values("日期")
+
+
 def save_fx_data(payload):
     response = requests.post(GAS_WEB_APP_URL, json=payload, timeout=15)
     response.raise_for_status()
@@ -549,6 +593,33 @@ def render_fx_system():
             "資料來源：[ExchangeRate-API](https://www.exchangerate-api.com/)。"
             f"匯率更新日期：{rate_date}；API 更新時間：{fx_data['updatedAt']}。"
         )
+
+        st.markdown("#### 近半年匯率趨勢")
+        try:
+            fx_history = load_fx_history(selected_code)
+        except (requests.RequestException, ValueError) as error:
+            st.warning(f"無法取得 {currency_label} 對新台幣的近半年歷史匯率：{error}")
+        else:
+            history_fig = go.Figure()
+            history_fig.add_trace(go.Scatter(
+                x=fx_history["日期"],
+                y=fx_history["匯率"],
+                mode="lines",
+                name=f"1 {currency_label} 兌新台幣",
+                line={"color": "blue"},
+                hovertemplate="%{x|%Y-%m-%d}<br>NT$ %{y:.6f}<extra></extra>",
+            ))
+            history_fig.update_layout(
+                title=f"近半年匯率趨勢：1 {currency_label} 兌新台幣",
+                xaxis_title="日期",
+                yaxis_title="新台幣／外幣",
+                hovermode="x",
+            )
+            history_fig.update_yaxes(tickformat=".4f")
+            st.plotly_chart(history_fig, use_container_width=True)
+            st.caption(
+                "歷史每日匯率來源：Yahoo Finance；非銀行牌告或實際成交匯率。"
+            )
 
         if current_target is not None and saved_target_rate is not None:
             if twd_per_foreign <= saved_target_rate:
