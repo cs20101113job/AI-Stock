@@ -444,6 +444,7 @@ def load_fx_data(refresh_rates=False):
     return data
 
 
+# * 12041120 新增近半年匯率趨勢圖
 @st.cache_data(ttl=3600, show_spinner=False)
 def load_fx_history(currency_code):
     ticker = f"{currency_code}TWD=X"
